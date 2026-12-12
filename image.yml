@@ -1,0 +1,6 @@
+- name: Prepare the web image
+  hosts: all
+  become: true
+  gather_facts: false
+  roles:
+    - web_image

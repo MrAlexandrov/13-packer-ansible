@@ -1,0 +1,89 @@
+- name: Создать ВМ в отдельном каталоге Lima на Mac
+  hosts: localhost
+  gather_facts: false
+  vars:
+    image_path: "{{ lookup('env', 'IMAGE_PATH') }}"
+    lima_home: "{{ lookup('env', 'LIMA_HOME') }}"
+  tasks:
+    - name: Вычислить SHA-256 образа Packer
+      ansible.builtin.stat:
+        path: "{{ image_path }}"
+        checksum_algorithm: sha256
+        get_mime: false
+      register: image
+
+    - name: Проверить образ и каталог Lima
+      ansible.builtin.assert:
+        that:
+          - image_path is abs
+          - lima_home == lookup('env', 'HOME') ~ '/.lima-pr13'
+          - image.stat.isreg | default(false)
+          - image.stat.checksum is defined
+
+    - name: Получить имена существующих ВМ
+      ansible.builtin.command: limactl list --quiet
+      register: instances
+      changed_when: false
+
+    - name: Создать pr13 из выбранного образа
+      ansible.builtin.command:
+        argv: [limactl, create, --tty=false, --name=pr13, "-"]
+        stdin: "{{ lookup('template', 'pr13-lima.yaml.j2') }}"
+      when: "'pr13' not in instances.stdout_lines"
+
+    - name: Прочитать фактическую конфигурацию pr13
+      ansible.builtin.command: limactl list --json pr13
+      register: details
+      changed_when: false
+
+    - name: Сверить владельца, исходный файл и его SHA-256 до запуска
+      vars:
+        vm: "{{ details.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - vm.dir == lima_home ~ '/pr13'
+          - vm.config.message | default('') == 'pr13-packer-ansible'
+          - vm.config.images | length == 1
+          - vm.config.images[0].location == image_path
+          - vm.config.images[0].digest == 'sha256:' ~ image.stat.checksum
+          - vm.status in ['Stopped', 'Running']
+        fail_msg: "У существующей pr13 другой образ, каталог или состояние. Проверьте конфигурацию перед продолжением."
+
+    - name: Запустить остановленную ВМ и дождаться готовности Lima
+      ansible.builtin.command: limactl start --tty=false --timeout=10m pr13
+      when: (details.stdout | from_json).status == 'Stopped'
+
+    - name: Добавить проверенную ВМ по SSH-алиасу Lima
+      ansible.builtin.add_host:
+        name: lima-pr13
+        groups: lab
+        ansible_ssh_common_args: "-F {{ (lima_home ~ '/pr13/ssh.config') | quote }}"
+        ansible_python_interpreter: /usr/bin/python3
+      changed_when: false
+
+- name: Запустить подготовленное приложение
+  hosts: lab
+  gather_facts: false
+  tasks:
+    - name: Дождаться SSH и Python
+      ansible.builtin.wait_for_connection:
+        timeout: 180
+
+    - name: Включить автозапуск и запустить обе службы
+      become: true
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop: [pr13-web.service, nginx.service]
+
+    - name: Проверить страницу через Nginx на гостевом порту 80
+      ansible.builtin.uri:
+        url: http://127.0.0.1:80/
+        status_code: 200
+        return_content: true
+        use_proxy: false
+      register: page
+      until: page.status == 200 and 'PR13 | Maxim Alexandrov | group 251' in page.content
+      retries: 15
+      delay: 2

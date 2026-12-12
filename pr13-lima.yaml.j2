@@ -1,0 +1,25 @@
+vmType: vz
+arch: aarch64
+images:
+  - location: {{ image_path | to_json }}
+    arch: aarch64
+    digest: "sha256:{{ image.stat.checksum }}"
+message: pr13-packer-ansible
+cpus: 2
+memory: 2GiB
+disk: 20GiB
+mounts: []
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+propagateProxyEnv: false
+containerd:
+  system: false
+  user: false
+portForwards:
+  - guestPort: 80
+    hostIP: "127.0.0.1"
+    hostPort: 18080
+  - guestIP: "0.0.0.0"
+    proto: any
+    ignore: true

@@ -1,0 +1,67 @@
+- name: Wait for the base image to finish initialization
+  ansible.builtin.command: cloud-init status --wait
+  changed_when: false
+
+- name: Install Python, the application dependencies and Nginx
+  ansible.builtin.apt:
+    name: [python3, python3-flask, gunicorn, nginx]
+    state: present
+    update_cache: true
+    lock_timeout: 180
+    policy_rc_d: 101
+
+- name: Create the application directory
+  ansible.builtin.file:
+    path: /opt/pr13
+    state: directory
+    mode: '0755'
+
+- name: Install application, unit and reverse proxy
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: '0644'
+  loop:
+    - {src: app.py, dest: /opt/pr13/app.py}
+    - {src: pr13-web.service, dest: /etc/systemd/system/pr13-web.service}
+    - {src: nginx-site, dest: /etc/nginx/sites-available/default}
+
+- name: Check Nginx configuration
+  ansible.builtin.command: nginx -t
+  changed_when: false
+
+- name: Leave the services ready for the deployment play
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    daemon_reload: true
+    state: stopped
+    enabled: false
+  loop: [pr13-web.service, nginx.service]
+
+- name: Reset cloud-init for the next VM
+  ansible.builtin.command: cloud-init clean --logs --seed --machine-id
+
+- name: Release unused disk space
+  ansible.builtin.command: fstrim /
+
+- name: Find temporary SSH host keys
+  ansible.builtin.find:
+    paths: /etc/ssh
+    patterns: 'ssh_host_*_key*'
+  register: ssh_host_keys
+
+- name: Remove temporary SSH host keys
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ ssh_host_keys.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Remove build-time SSH access
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /root/.ssh/authorized_keys
+    - /home/ubuntu/.ssh/authorized_keys
